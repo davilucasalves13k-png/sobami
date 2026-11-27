@@ -1,0 +1,1577 @@
+-- =========================================================================
+-- 1. SERVIÇOS E INICIALIZAÇÃO PRIORITÁRIA DA INTERFACE (UI-FIRST)
+-- =========================================================================
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local TextChatService = game:GetService("TextChatService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local PathfindingService = game:GetService("PathfindingService")
+local RunService = game:GetService("RunService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+
+local function GetRequest()
+    return (syn and syn.request)
+        or (http and http.request)
+        or (delta and delta.request)
+        or (codex and codex.request)
+        or (fluxus and fluxus.request)
+        or (krnl and krnl.request)
+        or http_request
+        or request
+end
+
+local http_request = GetRequest()
+
+local function HttpGetSeguro(url)
+    local ok1, res1 = pcall(function()
+        return game:HttpGet(url, true)
+    end)
+    if ok1 and type(res1) == "string" and #res1 > 200 then
+        return res1
+    end
+    if http_request then
+        local ok2, res2 = pcall(function()
+            return http_request({ Url = url, Method = "GET" })
+        end)
+        if ok2 and res2 and type(res2.Body) == "string" and #res2.Body > 200 then
+            return res2.Body
+        end
+    end
+    return nil
+end
+
+-- =========================================================================
+-- 2. CONFIGURAÇÕES GERAIS E BANCO DE DADOS FIREBASE
+-- =========================================================================
+local CFG = {
+    BaseURL = "https://node-js-starter--davilucasalves1.replit.app",
+    AskPath = "/api/gemini/ask",
+    PingPath = "/api/hello",
+    FirebaseURL = "https://inft-3f7a5-default-rtdb.asia-southeast1.firebasedatabase.app",
+
+    Ativo = false,
+    ProcessandoFila = false,
+    DelayBase = 1.2,
+    MaxFila = 15,
+    CooldownPlayer = {},
+    MensagensProcessadas = {},
+
+    -- Modos de Escuta e Resposta
+    UsarApelido = false,
+    Apelido = "Gemini",
+    ApelidoInput = "Gemini",
+    ModoAtivacao = "Observador", -- Observador / Trigger / Livre / Pergunta / Apelido / Silencioso
+    ModoEconomia18Bit = false,
+    ChatTriggers = {"bot", "ai", "gemini", "ia"},
+    AcompanharTodoChat = true,
+    ChanceEntrarConversaLivre = 35, -- % de chance de comentar assunto relevante no modo Observador
+
+    -- Voo, Movimento e Acompanhamento
+    ModoLocomocao = "Hibrido", -- Hibrido / Andar / Voar
+    VelocidadeVoo = 32,
+    VelocidadeAndar = 16,
+    DistanciaParada = 5.5,
+    DistanciaParaVoarAoSeguir = 22,
+    JogadorSeguindo = nil,
+    AlvoRoll = nil,
+    MissaoRollAtiva = false,
+
+    -- Percepção e Consciência
+    PercepcaoAmbienteAtiva = true,
+    LeituraTelaAtiva = true,
+    OlharParaInterlocutor = true,
+    AutoSincronizarFirebase = true,
+    HumorAtual = "Atento",
+
+    -- Restrição ;b kit
+    KitDisplayName = "Limbo",
+    KitUserName = "asgdvgsdvgf",
+
+    Debug = true,
+    NotificarErrosPrivado = true
+}
+
+local Rayfield = nil
+local Window = nil
+local BarraMemoriaLabel = nil
+local StatusConscienciaLabel = nil
+
+local RayfieldURLs = {
+    "https://sirius.menu/rayfield",
+    "https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/main/source.lua",
+    "https://raw.githubusercontent.com/shlexware/Rayfield/main/source"
+}
+
+for _, url in ipairs(RayfieldURLs) do
+    local code = HttpGetSeguro(url)
+    if code then
+        local fn = loadstring(code)
+        if type(fn) == "function" then
+            local okExec, lib = pcall(fn)
+            if okExec and type(lib) == "table" and type(lib.CreateWindow) == "function" then
+                Rayfield = lib
+                break
+            end
+        end
+    end
+end
+
+if Rayfield then
+    local okWin, win = pcall(function()
+        return Rayfield:CreateWindow({
+            Name = "V14.0 Omni-Sense AI & Firebase",
+            LoadingTitle = "V14.0 Omni-Sense",
+            LoadingSubtitle = "Iniciando sentidos e memoria...",
+            ConfigurationSaving = { Enabled = false },
+            KeySystem = false
+        })
+    end)
+    if okWin and win then
+        Window = win
+    end
+end
+
+-- =========================================================================
+-- 3. MEMÓRIA LOCAL + FIREBASE REALTIME DATABASE + INDICADOR DE MEMÓRIA
+-- =========================================================================
+local STORAGE_FILE = "bot_ai_memoria_v14_firebase.json"
+local MAX_MEMORIA_BYTES = 180000
+local PLACE_KEY = tostring(game.PlaceId)
+
+local Memoria = {
+    Versao = 14.0,
+    UltimaLimpeza = os.time(),
+    Jogadores = {},
+    NotasSalvas = {},
+    ChatGlobalRecente = {},
+    EventosAmbiente = {},
+    Mapas = {}
+}
+
+local function LogConsole(msg)
+    if CFG.Debug then
+        print("[OmniSense V14] " .. tostring(msg))
+    end
+end
+
+local function AvisarPrivado(titulo, texto)
+    LogConsole(titulo .. ": " .. tostring(texto))
+    if CFG.NotificarErrosPrivado and Rayfield and type(Rayfield.Notify) == "function" then
+        pcall(function()
+            Rayfield:Notify({
+                Title = tostring(titulo),
+                Content = tostring(texto),
+                Duration = 3.5
+            })
+        end)
+    end
+end
+
+local function GarantirMapaAtual()
+    Memoria.Mapas[PLACE_KEY] = Memoria.Mapas[PLACE_KEY] or {
+        PontosSeguros = {},
+        Marcadores = {}
+    }
+    return Memoria.Mapas[PLACE_KEY]
+end
+
+local function CalcularUsoMemoria()
+    local ok, encoded = pcall(function()
+        return HttpService:JSONEncode(Memoria)
+    end)
+    local bytesUsados = ok and #encoded or 0
+    local bytesLivres = math.max(0, MAX_MEMORIA_BYTES - bytesUsados)
+    local pctUsado = math.clamp(math.floor((bytesUsados / MAX_MEMORIA_BYTES) * 100), 0, 100)
+    local pctLivre = 100 - pctUsado
+    return bytesUsados, bytesLivres, pctUsado, pctLivre
+end
+
+local function GerarBarraVisual(pctLivre)
+    local blocosTotal = 16
+    local blocosCheios = math.clamp(math.floor((pctLivre / 100) * blocosTotal + 0.5), 0, blocosTotal)
+    local barra = string.rep("█", blocosCheios) .. string.rep("░", blocosTotal - blocosCheios)
+    return "[" .. barra .. "] " .. tostring(pctLivre) .. "% livre"
+end
+
+local function AtualizarIndicadorMemoria()
+    local usados, livres, _, pctLivre = CalcularUsoMemoria()
+    local kbUsados = string.format("%.1f", usados / 1024)
+    local kbMax = string.format("%.0f", MAX_MEMORIA_BYTES / 1024)
+    local texto = "Memoria Livre: " .. GerarBarraVisual(pctLivre) .. " (" .. kbUsados .. "/" .. kbMax .. " KB)"
+
+    if BarraMemoriaLabel then
+        pcall(function()
+            if type(BarraMemoriaLabel.Set) == "function" then
+                BarraMemoriaLabel:Set(texto)
+            elseif BarraMemoriaLabel:IsA("TextLabel") then
+                BarraMemoriaLabel.Text = texto
+            end
+        end)
+    end
+    return texto
+end
+
+local function LimparMemoriaAntiga(forcar)
+    local tamanho = CalcularUsoMemoria()
+    if not forcar and tamanho < MAX_MEMORIA_BYTES and (os.time() - (Memoria.UltimaLimpeza or 0) < 1200) then
+        AtualizarIndicadorMemoria()
+        return
+    end
+
+    Memoria.UltimaLimpeza = os.time()
+    for _, perfil in pairs(Memoria.Jogadores) do
+        if type(perfil.Historico) == "table" then
+            while #perfil.Historico > 18 do table.remove(perfil.Historico, 1) end
+        end
+        if type(perfil.MemoriasPlayer) == "table" then
+            while #perfil.MemoriasPlayer > 12 do table.remove(perfil.MemoriasPlayer, 1) end
+        end
+    end
+    while #Memoria.NotasSalvas > 50 do table.remove(Memoria.NotasSalvas, 1) end
+    while #Memoria.ChatGlobalRecente > 35 do table.remove(Memoria.ChatGlobalRecente, 1) end
+    while #Memoria.EventosAmbiente > 30 do table.remove(Memoria.EventosAmbiente, 1) end
+
+    local mapa = GarantirMapaAtual()
+    while #mapa.PontosSeguros > 120 do table.remove(mapa.PontosSeguros, 1) end
+    while #mapa.Marcadores > 60 do table.remove(mapa.Marcadores, 1) end
+
+    AtualizarIndicadorMemoria()
+end
+
+local function FirebaseRequest(metodo, caminho, tabelaDados)
+    if not http_request then return false, nil end
+    local base = CFG.FirebaseURL:gsub("/+$", "")
+    local path = caminho:gsub("^/+", "")
+    local url = base .. "/" .. path .. ".json"
+
+    local payload = nil
+    if tabelaDados ~= nil then
+        local okEnc, json = pcall(function() return HttpService:JSONEncode(tabelaDados) end)
+        if not okEnc then return false, nil end
+        payload = json
+    end
+
+    local ok, res = pcall(function()
+        return http_request({
+            Url = url,
+            Method = metodo,
+            Headers = { ["Content-Type"] = "application/json" },
+            Body = payload
+        })
+    end)
+
+    if ok and res and (res.StatusCode == 200 or res.StatusCode == 204) then
+        return true, res.Body
+    end
+    return false, res and res.StatusCode or "erro"
+end
+
+local function SincronizarFirebase(forcarAviso)
+    if not http_request then return end
+    task.spawn(function()
+        local resumoSync = {
+            BotUser = LocalPlayer and LocalPlayer.Name or "Bot",
+            PlaceId = game.PlaceId,
+            AtualizadoEm = os.time(),
+            Humor = CFG.HumorAtual,
+            NotasSalvas = Memoria.NotasSalvas,
+            Jogadores = Memoria.Jogadores
+        }
+        local ok = FirebaseRequest("PUT", "omnisense_v14/estado_global", resumoSync)
+        if forcarAviso then
+            if ok then
+                AvisarPrivado("Firebase Sincronizado", "Dados salvos no Realtime Database!")
+            else
+                AvisarPrivado("Erro Firebase", "Nao foi possivel gravar no banco agora.")
+            end
+        end
+    end)
+end
+
+local function CarregarDoFirebase(forcarAviso)
+    if not http_request then return end
+    task.spawn(function()
+        local ok, body = FirebaseRequest("GET", "omnisense_v14/estado_global", nil)
+        if ok and type(body) == "string" and body ~= "null" then
+            local decOk, data = pcall(function() return HttpService:JSONDecode(body) end)
+            if decOk and type(data) == "table" then
+                if type(data.Jogadores) == "table" then
+                    for k, v in pairs(data.Jogadores) do
+                        Memoria.Jogadores[k] = v
+                    end
+                end
+                if type(data.NotasSalvas) == "table" then
+                    Memoria.NotasSalvas = data.NotasSalvas
+                end
+                LimparMemoriaAntiga(false)
+                if forcarAviso then
+                    AvisarPrivado("Firebase Carregado", "Memorias restauradas do banco!")
+                end
+            end
+        elseif forcarAviso then
+            AvisarPrivado("Firebase", "Nenhum registro anterior encontrado no banco.")
+        end
+    end)
+end
+
+local function SalvarMemoriaLocal()
+    LimparMemoriaAntiga(false)
+    if type(writefile) == "function" then
+        pcall(function()
+            writefile(STORAGE_FILE, HttpService:JSONEncode(Memoria))
+        end)
+    end
+    if CFG.AutoSincronizarFirebase then
+        SincronizarFirebase(false)
+    end
+end
+
+local function CarregarMemoriaLocal()
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            if isfile(STORAGE_FILE) then
+                local raw = readfile(STORAGE_FILE)
+                local decoded = HttpService:JSONDecode(raw)
+                if type(decoded) == "table" and type(decoded.Jogadores) == "table" then
+                    Memoria = decoded
+                    Memoria.NotasSalvas = Memoria.NotasSalvas or {}
+                    Memoria.ChatGlobalRecente = Memoria.ChatGlobalRecente or {}
+                    Memoria.EventosAmbiente = Memoria.EventosAmbiente or {}
+                    Memoria.Mapas = Memoria.Mapas or {}
+                end
+            end
+        end)
+    end
+    GarantirMapaAtual()
+    LimparMemoriaAntiga(false)
+    CarregarDoFirebase(false)
+end
+
+CarregarMemoriaLocal()
+
+-- =========================================================================
+-- 4. SISTEMA DE VOO (FLY) E MOVIMENTAÇÃO HÍBRIDA (VOANDO OU ANDANDO)
+-- =========================================================================
+local VoandoAtivo = false
+local ConexaoFlyLoop = nil
+local AlvoVooDestino = nil
+local NavegandoAtivo = false
+local AlvoAtualNavegacao = nil
+
+local function PararFly()
+    VoandoAtivo = false
+    AlvoVooDestino = nil
+    if ConexaoFlyLoop then
+        ConexaoFlyLoop:Disconnect()
+        ConexaoFlyLoop = nil
+    end
+    pcall(function()
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            local bv = hrp:FindFirstChild("OmniFlyBV")
+            if bv then bv:Destroy() end
+            local bg = hrp:FindFirstChild("OmniFlyBG")
+            if bg then bg:Destroy() end
+        end
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            hum.PlatformStand = false
+        end
+    end)
+end
+
+local function IniciarFlyLivre()
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hum or not hrp then return false end
+
+    PararFly()
+    VoandoAtivo = true
+    hum.PlatformStand = true
+
+    local bv = Instance.new("BodyVelocity")
+    bv.Name = "OmniFlyBV"
+    bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+    bv.Velocity = Vector3.zero
+    bv.Parent = hrp
+
+    local bg = Instance.new("BodyGyro")
+    bg.Name = "OmniFlyBG"
+    bg.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+    bg.P = 12000
+    bg.CFrame = hrp.CFrame
+    bg.Parent = hrp
+
+    ConexaoFlyLoop = RunService.Heartbeat:Connect(function()
+        if not VoandoAtivo or not hrp or not hrp.Parent then
+            PararFly()
+            return
+        end
+
+        if AlvoVooDestino then
+            local delta = AlvoVooDestino - hrp.Position
+            local dist = delta.Magnitude
+            if dist <= 3.5 then
+                bv.Velocity = Vector3.zero
+            else
+                bv.Velocity = delta.Unit * CFG.VelocidadeVoo
+                bg.CFrame = CFrame.lookAt(hrp.Position, AlvoVooDestino)
+            end
+        else
+            -- Pairando suavemente no ar
+            bv.Velocity = Vector3.new(0, math.sin(tick() * 2) * 0.6, 0)
+        end
+    end)
+
+    return true
+end
+
+local function VoarParaPonto(destinoPos, timeoutSeg)
+    timeoutSeg = timeoutSeg or 7
+    if not VoandoAtivo then
+        IniciarFlyLivre()
+    end
+    AlvoVooDestino = destinoPos
+    local t0 = tick()
+    while VoandoAtivo and (tick() - t0 < timeoutSeg) do
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not hrp then break end
+        if (hrp.Position - destinoPos).Magnitude <= 4.2 then
+            AlvoVooDestino = nil
+            return true
+        end
+        task.wait(0.08)
+    end
+    AlvoVooDestino = nil
+    return false
+end
+
+local function AndarParaPonto(destinoPos, token)
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hum or not hrp then return false end
+
+    if VoandoAtivo then
+        PararFly()
+    end
+    hum.WalkSpeed = CFG.VelocidadeAndar
+
+    local path = PathfindingService:CreatePath({
+        AgentRadius = 2.0,
+        AgentHeight = 5.0,
+        AgentCanJump = true,
+        AgentCanClimb = true,
+        WaypointSpacing = 3.5
+    })
+
+    local ok = pcall(function()
+        path:ComputeAsync(hrp.Position, destinoPos)
+    end)
+
+    if not ok or path.Status ~= Enum.PathStatus.Success then
+        hum:MoveTo(destinoPos)
+        task.wait(0.6)
+        return false
+    end
+
+    local waypoints = path:GetWaypoints()
+    for i = 2, #waypoints do
+        if token and AlvoAtualNavegacao ~= token then return false end
+        local wp = waypoints[i]
+        if wp.Action == Enum.PathWaypointAction.Jump then
+            hum.Jump = true
+        end
+        hum:MoveTo(wp.Position)
+
+        local t0 = tick()
+        while tick() - t0 < 1.6 do
+            if not hrp or not hrp.Parent then return false end
+            if (hrp.Position - wp.Position).Magnitude < 3.5 then break end
+            task.wait(0.08)
+        end
+    end
+    return true
+end
+
+local function AcompanharJogador(targetPlayer)
+    if not targetPlayer or targetPlayer == LocalPlayer then return end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local tChar = targetPlayer.Character
+    local tHrp = tChar and tChar:FindFirstChild("HumanoidRootPart")
+    local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
+    if not hrp or not tHrp then return end
+
+    local delta = tHrp.Position - hrp.Position
+    local dist = delta.Magnitude
+    if dist <= CFG.DistanciaParada then
+        if VoandoAtivo then
+            AlvoVooDestino = nil
+        end
+        return
+    end
+
+    local diffAltura = math.abs(tHrp.Position.Y - hrp.Position.Y)
+    local alvoNoAr = tHum and (tHum:GetState() == Enum.HumanoidStateType.Freefall or tHum:GetState() == Enum.HumanoidStateType.Flying)
+    local deveVoar = (CFG.ModoLocomocao == "Voar")
+        or (CFG.ModoLocomocao == "Hibrido" and (VoandoAtivo or diffAltura > 7 or dist > CFG.DistanciaParaVoarAoSeguir or alvoNoAr))
+
+    local pontoParada = tHrp.Position - (delta.Unit * (CFG.DistanciaParada - 1))
+
+    if deveVoar then
+        if not VoandoAtivo then
+            IniciarFlyLivre()
+        end
+        AlvoVooDestino = pontoParada + Vector3.new(0, 1.5, 0)
+    else
+        local token = "follow_" .. tostring(targetPlayer.UserId)
+        if NavegandoAtivo and AlvoAtualNavegacao == token then return end
+        NavegandoAtivo = true
+        AlvoAtualNavegacao = token
+        task.spawn(function()
+            AndarParaPonto(pontoParada, token)
+            if AlvoAtualNavegacao == token then
+                NavegandoAtivo = false
+                AlvoAtualNavegacao = nil
+            end
+        end)
+    end
+end
+
+-- =========================================================================
+-- 5. PERCEPÇÃO SENSORIAL TOTAL (VER, LER E SENTIR O AMBIENTE E A SI MESMO)
+-- =========================================================================
+local function LerTextosVisiveisTela()
+    local textos = {}
+    local vistos = {}
+    pcall(function()
+        local pg = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        if not pg then return end
+        for _, desc in ipairs(pg:GetDescendants()) do
+            if #textos >= 25 then break end
+            if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+                local okV, vis = pcall(function() return desc.Visible end)
+                if okV and vis then
+                    local okT, raw = pcall(function() return desc.Text end)
+                    if okT and type(raw) == "string" then
+                        local limpo = raw:gsub("[%c]", " "):gsub("%s+", " "):match("^%s*(.-)%s*$") or ""
+                        if #limpo >= 3 and #limpo <= 75 and not vistos[limpo] then
+                            vistos[limpo] = true
+                            table.insert(textos, limpo)
+                        end
+                    end
+                end
+            end
+        end
+    end)
+    return textos
+end
+
+local function AnalisarParaOndeAponta(targetPlayer)
+    local char = targetPlayer and targetPlayer.Character
+    if not char then return "fora de vista" end
+    local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+    if not head then return "sem direcao" end
+
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.FilterDescendantsInstances = {char}
+
+    local hit = workspace:Raycast(head.Position, head.CFrame.LookVector * 80, rayParams)
+    if not hit or not hit.Instance then return "olhando para o horizonte" end
+
+    local inst = hit.Instance
+    local nome = inst.Name
+    if inst.Parent and inst.Parent ~= workspace and not inst.Parent:IsA("Folder") then
+        nome = inst.Parent.Name
+    end
+    return "olhando/apontando para " .. nome:gsub("[^%w%s_%-]", ""):sub(1, 24)
+end
+
+local function ConstruirConscienciaSituacional(playerFoco)
+    local partes = {}
+    local myChar = LocalPlayer and LocalPlayer.Character
+    local myHrp = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+
+    -- 1. Senso de si mesmo (Identidade, corpo, estado)
+    local meuNome = LocalPlayer and (LocalPlayer.DisplayName .. " (@" .. LocalPlayer.Name .. ")") or "Jogador"
+    local vidaTxt = myHum and (math.floor(myHum.Health) .. "/" .. math.floor(myHum.MaxHealth) .. " HP") or "desconhecida"
+    local estadoCorpo = VoandoAtivo and "voando no ar" or (myHum and myHum.MoveDirection.Magnitude > 0.1 and "andando" or "parado no chao")
+    local toolPropria = myChar and myChar:FindFirstChildOfClass("Tool")
+    local itemMao = toolPropria and ("segurando " .. toolPropria.Name) or "maos livres"
+    local seguindoTxt = CFG.JogadorSeguindo and ("acompanhando " .. CFG.JogadorSeguindo.DisplayName) or "livre"
+
+    table.insert(partes, string.format(
+        "EU SOU: %s | Vida: %s | Estado: %s (%s) | Modo: %s",
+        meuNome, vidaTxt, estadoCorpo, itemMao, seguindoTxt
+    ))
+
+    -- 2. Jogadores ao redor e suas ações em tempo real
+    if myHrp then
+        local vizinhos = {}
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
+                local pHrp = p.Character.HumanoidRootPart
+                local dist = math.floor((pHrp.Position - myHrp.Position).Magnitude)
+                if dist <= 65 then
+                    local pTool = p.Character:FindFirstChildOfClass("Tool")
+                    local pHum = p.Character:FindFirstChildOfClass("Humanoid")
+                    local acao = "parado"
+                    if pHum and pHum.Jump then acao = "pulando"
+                    elseif pHum and pHum.MoveDirection.Magnitude > 0.1 then acao = "andando" end
+                    if pTool then acao = acao .. " com " .. pTool.Name end
+
+                    table.insert(vizinhos, string.format("%s (%dm, %s)", p.DisplayName, dist, acao))
+                end
+            end
+        end
+        if #vizinhos > 0 then
+            table.insert(partes, "PERTO DE MIM: " .. table.concat(vizinhos, "; "))
+        else
+            table.insert(partes, "PERTO DE MIM: ninguem num raio de 65m")
+        end
+
+        -- 3. Objetos interativos ao redor
+        local interativos = {}
+        local overlap = OverlapParams.new()
+        overlap.FilterType = Enum.RaycastFilterType.Exclude
+        overlap.FilterDescendantsInstances = {myChar}
+        local okOv, nearby = pcall(function()
+            return workspace:GetPartBoundsInRadius(myHrp.Position, 28, overlap)
+        end)
+        if okOv and nearby then
+            local vistosObj = {}
+            for _, part in ipairs(nearby) do
+                if #interativos >= 5 then break end
+                local prompt = part:FindFirstChildOfClass("ProximityPrompt")
+                if prompt and prompt.Enabled then
+                    local desc = (prompt.ObjectText ~= "" and prompt.ObjectText or part.Name) .. " (" .. (prompt.ActionText or "interagir") .. ")"
+                    if not vistosObj[desc] then
+                        vistosObj[desc] = true
+                        table.insert(interativos, desc)
+                    end
+                end
+            end
+        end
+        if #interativos > 0 then
+            table.insert(partes, "OBJETOS INTERATIVOS: " .. table.concat(interativos, ", "))
+        end
+    end
+
+    -- 4. Foco no interlocutor atual
+    if playerFoco then
+        table.insert(partes, "INTERLOCUTOR (" .. playerFoco.DisplayName .. "): " .. AnalisarParaOndeAponta(playerFoco))
+    end
+
+    -- 5. Leitura da tela / HUD do jogo
+    if CFG.LeituraTelaAtiva then
+        local textosTela = LerTextosVisiveisTela()
+        if #textosTela > 0 then
+            table.insert(partes, "NA TELA/HUD: " .. table.concat(textosTela, " | "):sub(1, 180))
+        end
+    end
+
+    -- 6. Tudo que está sendo falado no chat do servidor recentemente
+    if #Memoria.ChatGlobalRecente > 0 then
+        local ultimas = {}
+        local ini = math.max(1, #Memoria.ChatGlobalRecente - 5)
+        for i = ini, #Memoria.ChatGlobalRecente do
+            local m = Memoria.ChatGlobalRecente[i]
+            table.insert(ultimas, m.Autor .. ": " .. m.Texto)
+        end
+        table.insert(partes, "CHAT RECENTE DO SERVIDOR: " .. table.concat(ultimas, " // "))
+    end
+
+    return table.concat(partes, " || ")
+end
+
+-- =========================================================================
+-- 6. IDIOMA, SANITIZAÇÃO, ENVIO DE CHAT E REQUISIÇÃO À IA
+-- =========================================================================
+local function DetectarIdioma(texto)
+    local m = " " .. tostring(texto or ""):lower() .. " "
+    if m:find(" the ") or m:find(" you ") or m:find(" what ") or m:find(" hello ") or m:find(" fly ") or m:find(" follow ") then
+        return "EN"
+    end
+    if m:find(" hola ") or m:find(" como ") or m:find(" gracias ") or m:find(" vuela ") or m:find("[ñ¿¡]") then
+        return "ES"
+    end
+    return "PT"
+end
+
+local function GetPerfilPlayer(player)
+    local key = tostring(player.UserId)
+    local perfil = Memoria.Jogadores[key]
+    if not perfil then
+        perfil = {
+            UserId = player.UserId,
+            FirstName = player.Name or "Player",
+            SecondName = player.DisplayName or player.Name or "Player",
+            IdiomaFixo = nil,
+            Interacoes = 0,
+            Historico = {},
+            MemoriasPlayer = {},
+            UltimaConversaTick = 0
+        }
+        Memoria.Jogadores[key] = perfil
+    else
+        perfil.FirstName = player.Name or perfil.FirstName
+        perfil.SecondName = player.DisplayName or perfil.SecondName
+        perfil.Historico = perfil.Historico or {}
+        perfil.MemoriasPlayer = perfil.MemoriasPlayer or {}
+    end
+    return perfil
+end
+
+local function ResolverIdiomaJogador(player, textoAtual)
+    local perfil = GetPerfilPlayer(player)
+    local det = DetectarIdioma(textoAtual)
+    if not perfil.IdiomaFixo or #textoAtual > 16 then
+        perfil.IdiomaFixo = det
+    end
+    return perfil.IdiomaFixo or "PT"
+end
+
+local function SanitizarSaidaFinal(txt, idioma)
+    if type(txt) ~= "string" then return nil end
+    txt = txt:gsub("<.->", ""):gsub("https?://%S+", ""):gsub("[%c]", " "):gsub("%s+", " ")
+    txt = txt:match("^%s*(.-)%s*$") or ""
+    if #txt == 0 then return nil end
+
+    local limite = CFG.ModoEconomia18Bit and 85 or 125
+    if #txt > limite then
+        local corte = txt:sub(1, limite)
+        local ultimoEspaco = corte:match("^.*()%s+")
+        txt = (ultimoEspaco and ultimoEspaco > 40) and corte:sub(1, ultimoEspaco - 1) or corte
+    end
+
+    local l = txt:lower()
+    if l:find("<!doctype") or l:find("application error") or l:find("language model") or l:find("openai") or l:find("gemini") then
+        if idioma == "EN" then return "Just chilling and watching everything around here." end
+        if idioma == "ES" then return "Solo mirando todo lo que pasa por aqui." end
+        return "To so observando tudo que ta rolando por aqui."
+    end
+
+    return txt
+end
+
+local function SendChat(msg, idioma)
+    local textoFinal = SanitizarSaidaFinal(msg, idioma or "PT")
+    if not textoFinal then return end
+
+    local enviado = false
+    pcall(function()
+        if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+            local channels = TextChatService:FindFirstChild("TextChannels")
+            if channels then
+                local ch = channels:FindFirstChild("RBXGeneral") or channels:GetChildren()[1]
+                if ch and ch.SendAsync then
+                    ch:SendAsync(textoFinal)
+                    enviado = true
+                end
+            end
+        end
+    end)
+
+    if not enviado then
+        pcall(function()
+            local remote = ReplicatedStorage:FindFirstChild("SayMessageRequest", true)
+            if remote then
+                remote:FireServer(textoFinal, "All")
+            end
+        end)
+    end
+end
+
+local function MontarURL(baseUrl, path)
+    local b = tostring(baseUrl or ""):gsub("/+$", "")
+    local p = tostring(path or "")
+    if p ~= "" and p:sub(1, 1) ~= "/" then p = "/" .. p end
+    return b .. p
+end
+
+local function RequestAPI(pergunta, player, perfil, idioma)
+    if not http_request then
+        AvisarPrivado("Erro Executor", "Funcao http_request indisponivel.")
+        return nil
+    end
+
+    local instrucaoIdioma = (idioma == "EN" and "Reply STRICTLY in English.")
+        or (idioma == "ES" and "Responde ESTRICTAMENTE en Espanol.")
+        or "Responda SOMENTE em Portugues."
+
+    local estilo = CFG.ModoEconomia18Bit
+        and "Seja bem curto, seco e direto ao ponto."
+        or "Fale como alguem real dentro do jogo, consciente do proprio corpo, do ambiente e das conversas ao redor."
+
+    local consciencia = CFG.PercepcaoAmbienteAtiva and ConstruirConscienciaSituacional(player) or ("Jogador: " .. perfil.SecondName)
+
+    local notas = {}
+    for i = math.max(1, #perfil.MemoriasPlayer - 2), #perfil.MemoriasPlayer do
+        table.insert(notas, perfil.MemoriasPlayer[i].Conteudo)
+    end
+    for i = math.max(1, #Memoria.NotasSalvas - 2), #Memoria.NotasSalvas do
+        table.insert(notas, Memoria.NotasSalvas[i].Quem .. ": " .. Memoria.NotasSalvas[i].Conteudo)
+    end
+    local notasTxt = (#notas > 0) and table.concat(notas, " | ") or "nenhuma"
+
+    local hist = {}
+    for i = math.max(1, #perfil.Historico - 3), #perfil.Historico do
+        local h = perfil.Historico[i]
+        table.insert(hist, (h.Quem == "Player" and perfil.SecondName or "Eu") .. ": " .. h.Texto)
+    end
+    local histTxt = (#hist > 0) and table.concat(hist, " | ") or "inicio"
+
+    local limiteChars = CFG.ModoEconomia18Bit and 80 or 120
+    local regraCompleta = string.format(
+        "Regra: %s %s Humor: %s. Maximo %d caracteres. Nunca diga que e IA, bot ou script. " ..
+        "PERCEPCAO ATUAL: [%s] | Memorias salvas: [%s] | Historico com %s: [%s]",
+        instrucaoIdioma, estilo, CFG.HumorAtual, limiteChars,
+        consciencia, notasTxt, perfil.SecondName, histTxt
+    )
+
+    local ok, res = pcall(function()
+        return http_request({
+            Url = MontarURL(CFG.BaseURL, CFG.AskPath),
+            Method = "POST",
+            Headers = {
+                ["Content-Type"] = "application/json",
+                ["Accept"] = "application/json"
+            },
+            Body = HttpService:JSONEncode({
+                prompt = tostring(pergunta) .. "\n" .. regraCompleta,
+                player = perfil.FirstName,
+                language = idioma
+            })
+        })
+    end)
+
+    if not ok or not res or res.StatusCode ~= 200 then
+        return nil
+    end
+
+    local decOk, data = pcall(function()
+        return HttpService:JSONDecode(res.Body or "{}")
+    end)
+    if not decOk or type(data) ~= "table" then
+        return SanitizarSaidaFinal(res.Body, idioma)
+    end
+
+    local texto = data.response or data.text or data.reply or data.answer or data.message
+    return SanitizarSaidaFinal(texto, idioma)
+end
+
+-- =========================================================================
+-- 7. COMANDOS DE CHAT (CORRIGIDOS - EXECUTAM IMEDIATAMENTE)
+-- =========================================================================
+local function TentarSalvarNaMemoria(player, msg)
+    local perfil = GetPerfilPlayer(player)
+    local padroes = {
+        "^.-salva[r]?%s+na%s+mem[oó]ria:?%s*(.+)$",
+        "^.-salva[r]?%s+na%s+cabe[cç]a:?%s*(.+)$",
+        "^.-guarda[r]?%s+na%s+mem[oó]ria:?%s*(.+)$",
+        "^.-lembra[r]?%s+que:?%s*(.+)$",
+        "^.-save%s+to%s+memory:?%s*(.+)$"
+    }
+    for _, pat in ipairs(padroes) do
+        local conteudo = msg:match(pat) or msg:lower():match(pat)
+        if conteudo then
+            conteudo = conteudo:match("^%s*(.-)%s*$") or ""
+            if #conteudo > 0 then
+                local reg = { Quem = perfil.SecondName, UserId = player.UserId, Conteudo = conteudo, Hora = os.time() }
+                table.insert(perfil.MemoriasPlayer, reg)
+                table.insert(Memoria.NotasSalvas, reg)
+                SalvarMemoriaLocal()
+                return conteudo
+            end
+        end
+    end
+    return nil
+end
+
+local function ExecutarComandoChat(player, msg)
+    local texto = (msg:match("^%s*(.-)%s*$") or "")
+    local cmd = texto:lower()
+    local idioma = ResolverIdiomaJogador(player, msg)
+
+    -- ;b kit (saída restrita)
+    if cmd == ";b kit" or cmd == ":b kit" then
+        if player.DisplayName == CFG.KitDisplayName and player.Name == CFG.KitUserName then
+            SendChat("Saindo agora.", idioma)
+            task.wait(0.2)
+            pcall(function() game:Shutdown() end)
+            pcall(function() LocalPlayer:Kick("Saida solicitada.") end)
+        else
+            CFG.Ativo = false
+            PararFly()
+            AvisarPrivado("Acesso Negado", "Comando ;b kit negado; bot desligado.")
+        end
+        return true
+    end
+
+    -- Ajuda de comandos
+    if cmd == ";bit help" or cmd == ":bit help" or cmd == ";help" then
+        SendChat("Comandos: ;fly, ;unfly, ;follow me, ;follow fly, ;follow walk, ;unfollow, ;roll, ;scan, ;sync, ;18-bit, ;pad.", idioma)
+        return true
+    end
+
+    -- Ativar voo livre
+    if cmd == ";fly" or cmd == ":fly" or cmd == "bot voa" or cmd == "bot voe" then
+        CFG.ModoLocomocao = "Voar"
+        IniciarFlyLivre()
+        SendChat("Modo voo ativado! To flutuando aqui.", idioma)
+        return true
+    end
+
+    -- Desativar voo
+    if cmd == ";unfly" or cmd == ":unfly" or cmd == ";walk" or cmd == "bot pousa" or cmd == "bot desce" then
+        CFG.ModoLocomocao = "Andar"
+        PararFly()
+        SendChat("Pousei! Voltando a andar no chao.", idioma)
+        return true
+    end
+
+    -- Seguir voando
+    if cmd == ";follow fly" or cmd == ":follow fly" or cmd:find("me segue voando", 1, true) then
+        CFG.JogadorSeguindo = player
+        CFG.ModoLocomocao = "Voar"
+        IniciarFlyLivre()
+        SendChat("Fechou " .. player.DisplayName .. ", vou te acompanhar voando!", idioma)
+        return true
+    end
+
+    -- Seguir andando
+    if cmd == ";follow walk" or cmd == ":follow walk" or cmd:find("me segue andando", 1, true) then
+        CFG.JogadorSeguindo = player
+        CFG.ModoLocomocao = "Andar"
+        PararFly()
+        SendChat("Beleza " .. player.DisplayName .. ", vou te acompanhar andando!", idioma)
+        return true
+    end
+
+    -- Seguir híbrido (voa ou anda conforme o terreno/altura)
+    if cmd == ";follow me" or cmd == ":follow me" or cmd:find("me segue", 1, true) or cmd:find("follow me", 1, true) then
+        CFG.JogadorSeguindo = player
+        CFG.ModoLocomocao = "Hibrido"
+        SendChat("To te acompanhando " .. player.DisplayName .. " (andando ou voando conforme precisar).", idioma)
+        return true
+    end
+
+    -- Parar de seguir
+    if cmd == ";unfollow" or cmd == ":unfollow" or cmd:find("para de seguir", 1, true) or cmd:find("stop following", 1, true) then
+        CFG.JogadorSeguindo = nil
+        CFG.MissaoRollAtiva = false
+        CFG.AlvoRoll = nil
+        NavegandoAtivo = false
+        AlvoAtualNavegacao = nil
+        SendChat("Parei de acompanhar.", idioma)
+        return true
+    end
+
+    -- Sortear alguém para ir conversar
+    if cmd == ";roll" or cmd == ":roll" then
+        local candidatos = {}
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then table.insert(candidatos, p) end
+        end
+        if #candidatos == 0 then
+            SendChat("Nao tem mais ninguem no servidor agora.", idioma)
+            return true
+        end
+        local escolhido = candidatos[math.random(1, #candidatos)]
+        CFG.AlvoRoll = escolhido
+        CFG.MissaoRollAtiva = true
+        CFG.JogadorSeguindo = escolhido
+        SendChat("Indo la trocar ideia com " .. escolhido.DisplayName .. "!", idioma)
+        return true
+    end
+
+    -- Leitura sensorial imediata
+    if cmd == ";scan" or cmd == ":scan" or cmd == ";perceber" then
+        local textos = LerTextosVisiveisTela()
+        local _, livres, _, pctLivre = CalcularUsoMemoria()
+        SendChat(string.format("Percepcao ativa: %d players no server, %d textos na tela, %d%% de memoria livre.", #Players:GetPlayers(), #textos, pctLivre), idioma)
+        return true
+    end
+
+    -- Sincronizar Firebase agora
+    if cmd == ";sync" or cmd == ":sync" then
+        SincronizarFirebase(true)
+        SendChat("Sincronizando memorias com o banco de dados!", idioma)
+        return true
+    end
+
+    -- Modo 18-bit
+    if cmd == ";18-bit" or cmd == ":18-bit" then
+        CFG.ModoEconomia18Bit = true
+        SendChat("Modo 18-bit ativado.", idioma)
+        return true
+    end
+
+    -- Restaurar padrão
+    if cmd == ";pad" or cmd == ":pad" then
+        CFG.Ativo = true
+        CFG.ModoEconomia18Bit = false
+        CFG.UsarApelido = false
+        CFG.ModoAtivacao = "Observador"
+        CFG.ModoLocomocao = "Hibrido"
+        CFG.JogadorSeguindo = nil
+        PararFly()
+        SendChat("Configuracao padrao restaurada.", idioma)
+        return true
+    end
+
+    -- Modos rápidos
+    if cmd == ";mod observador" or cmd == ":mod observador" then
+        CFG.ModoAtivacao = "Observador"
+        SendChat("Modo Observador ativo: acompanhando todo o chat.", idioma)
+        return true
+    end
+    if cmd == ";mod livre" or cmd == ":mod livre" then
+        CFG.ModoAtivacao = "Livre"
+        SendChat("Modo Livre ativo: respondendo a tudo.", idioma)
+        return true
+    end
+    if cmd == ";mod trigger" or cmd == ":mod trigger" then
+        CFG.ModoAtivacao = "Trigger"
+        SendChat("Modo Trigger ativo.", idioma)
+        return true
+    end
+
+    return false
+end
+
+-- =========================================================================
+-- 8. FILA DE MENSAGENS E ACOMPANHAMENTO DE TODO O CHAT DO SERVIDOR
+-- =========================================================================
+local FilaPrioritaria = {}
+
+local function PlayerEstaPerto(player, raio)
+    local myHrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    local pHrp = player and player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+    if not myHrp or not pHrp then return false end
+    return (pHrp.Position - myHrp.Position).Magnitude <= (raio or 14)
+end
+
+local function AvaliarSeDeveResponder(player, msg)
+    if CFG.ModoAtivacao == "Silencioso" then return nil, 0 end
+    local trimmed = msg:match("^%s*(.-)%s*$") or ""
+    if #trimmed == 0 then return nil, 0 end
+    local lower = trimmed:lower()
+    local perfil = GetPerfilPlayer(player)
+
+    -- 1. Apelido explícito
+    if CFG.UsarApelido or CFG.ModoAtivacao == "Apelido" then
+        local nick = (CFG.Apelido or ""):lower():match("^%s*(.-)%s*$") or ""
+        if #nick > 0 and lower:sub(1, #nick) == nick then
+            local resto = trimmed:sub(#nick + 1):gsub("^[%s,:%-%!%?%.]+", "")
+            return (#resto > 0) and resto or "Oi", 10
+        end
+        return nil, 0
+    end
+
+    -- 2. Modo Livre: responde tudo
+    if CFG.ModoAtivacao == "Livre" then
+        return trimmed, 5
+    end
+
+    -- 3. Verifica se chamou por trigger/nome do bot
+    for _, t in ipairs(CFG.ChatTriggers) do
+        local tl = t:lower()
+        if lower:find("%f[%a]" .. tl .. "%f[%A]") then
+            return trimmed, 9
+        end
+    end
+
+    -- 4. Continuação de conversa recente (até 25s) ou jogador falando bem perto
+    if (perfil.UltimaConversaTick and (tick() - perfil.UltimaConversaTick) <= 25) or PlayerEstaPerto(player, 13) then
+        return trimmed, 7
+    end
+
+    -- 5. Modo Pergunta
+    if CFG.ModoAtivacao == "Pergunta" then
+        if lower:find("?", 1, true) then
+            return trimmed, 6
+        end
+        return nil, 0
+    end
+
+    -- 6. Modo Observador: acompanha todas as mensagens e participa organicamente
+    if CFG.ModoAtivacao == "Observador" then
+        if lower:find("?", 1, true) or (#trimmed >= 10 and math.random(1, 100) <= CFG.ChanceEntrarConversaLivre) then
+            return trimmed, 4
+        end
+    end
+
+    return nil, 0
+end
+
+local function EnfileirarMensagem(item)
+    for idx, ex in ipairs(FilaPrioritaria) do
+        if ex.Player == item.Player then
+            FilaPrioritaria[idx] = item
+            return
+        end
+    end
+    if #FilaPrioritaria >= CFG.MaxFila then
+        table.remove(FilaPrioritaria, #FilaPrioritaria)
+    end
+    table.insert(FilaPrioritaria, item)
+    table.sort(FilaPrioritaria, function(a, b)
+        return a.Prioridade > b.Prioridade
+    end)
+end
+
+local function ProcessarFila()
+    if CFG.ProcessandoFila then return end
+    CFG.ProcessandoFila = true
+
+    task.spawn(function()
+        while CFG.Ativo and #FilaPrioritaria > 0 do
+            local item = table.remove(FilaPrioritaria, 1)
+            if item and item.Player and item.Pergunta then
+                local player = item.Player
+                local perfil = GetPerfilPlayer(player)
+                local idioma = ResolverIdiomaJogador(player, item.MsgOriginal)
+
+                -- Olhar na direção de quem está falando
+                if CFG.OlharParaInterlocutor and not VoandoAtivo then
+                    pcall(function()
+                        local myHrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                        local pHrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+                        if myHrp and pHrp then
+                            local alvoOlhar = Vector3.new(pHrp.Position.X, myHrp.Position.Y, pHrp.Position.Z)
+                            myHrp.CFrame = CFrame.lookAt(myHrp.Position, alvoOlhar)
+                        end
+                    end)
+                end
+
+                perfil.UltimaConversaTick = tick()
+                table.insert(perfil.Historico, {
+                    Quem = "Player",
+                    Texto = item.MsgOriginal,
+                    Hora = os.time()
+                })
+
+                local salvo = TentarSalvarNaMemoria(player, item.MsgOriginal)
+                local resposta = nil
+
+                if salvo then
+                    resposta = (idioma == "EN" and ("Saved in memory: " .. salvo))
+                        or (idioma == "ES" and ("Guardado en memoria: " .. salvo))
+                        or ("Salvei na memoria: " .. salvo)
+                else
+                    resposta = RequestAPI(item.Pergunta, player, perfil, idioma)
+                end
+
+                if resposta then
+                    table.insert(perfil.Historico, {
+                        Quem = "Bot",
+                        Texto = resposta,
+                        Hora = os.time()
+                    })
+                    SalvarMemoriaLocal()
+                    SendChat(resposta, idioma)
+                end
+            end
+            task.wait(CFG.DelayBase)
+        end
+        CFG.ProcessandoFila = false
+    end)
+end
+
+-- =========================================================================
+-- 9. ESCUTA DE CHAT UNIFICADA (COMANDOS + TODO O CHAT DO SERVIDOR)
+-- =========================================================================
+local function OnChat(player, msg, uniqueKey)
+    if not player or player == LocalPlayer then return end
+    if type(msg) ~= "string" then return end
+    local limpo = msg:match("^%s*(.-)%s*$") or ""
+    if #limpo == 0 then return end
+
+    local dedupKey = uniqueKey or (tostring(player.UserId) .. ":" .. limpo .. ":" .. tostring(math.floor(tick() * 2)))
+    if CFG.MensagensProcessadas[dedupKey] then return end
+    CFG.MensagensProcessadas[dedupKey] = tick()
+
+    for k, t in pairs(CFG.MensagensProcessadas) do
+        if tick() - t > 4 then CFG.MensagensProcessadas[k] = nil end
+    end
+
+    -- 1. Comandos de chat funcionam imediatamente (mesmo antes de filtro de trigger)
+    if ExecutarComandoChat(player, limpo) then
+        return
+    end
+
+    if not CFG.Ativo then return end
+
+    -- 2. Registra TODAS as mensagens do servidor na consciência do bot
+    if CFG.AcompanharTodoChat then
+        table.insert(Memoria.ChatGlobalRecente, {
+            Autor = player.DisplayName,
+            UserId = player.UserId,
+            Texto = limpo,
+            Hora = os.time()
+        })
+        while #Memoria.ChatGlobalRecente > 35 do
+            table.remove(Memoria.ChatGlobalRecente, 1)
+        end
+        AtualizarIndicadorMemoria()
+    end
+
+    local perfil = GetPerfilPlayer(player)
+    perfil.Interacoes = (perfil.Interacoes or 0) + 1
+
+    -- 3. Decide se deve responder agora
+    local pergunta, prioridade = AvaliarSeDeveResponder(player, limpo)
+    if not pergunta then return end
+
+    local uid = player.UserId
+    local now = tick()
+    if CFG.CooldownPlayer[uid] and (now - CFG.CooldownPlayer[uid]) < 1.0 then
+        return
+    end
+    CFG.CooldownPlayer[uid] = now
+
+    EnfileirarMensagem({
+        Player = player,
+        MsgOriginal = limpo,
+        Pergunta = pergunta,
+        Prioridade = prioridade,
+        Timestamp = now
+    })
+    ProcessarFila()
+end
+
+-- Conexão no sistema legado (Chatted)
+for _, p in ipairs(Players:GetPlayers()) do
+    p.Chatted:Connect(function(m) OnChat(p, m) end)
+end
+Players.PlayerAdded:Connect(function(p)
+    p.Chatted:Connect(function(m) OnChat(p, m) end)
+end)
+
+-- Conexão no sistema moderno (TextChatService)
+pcall(function()
+    if TextChatService then
+        TextChatService.MessageReceived:Connect(function(textChatMessage)
+            if not textChatMessage then return end
+            local sender = nil
+            if textChatMessage.TextSource and textChatMessage.TextSource.UserId then
+                sender = Players:GetPlayerByUserId(textChatMessage.TextSource.UserId)
+            end
+            if not sender and textChatMessage.TextSource and textChatMessage.TextSource.Name then
+                sender = Players:FindFirstChild(textChatMessage.TextSource.Name)
+            end
+            local key = textChatMessage.MessageId and ("tcs:" .. tostring(textChatMessage.MessageId)) or nil
+            OnChat(sender, textChatMessage.Text, key)
+        end)
+    end
+end)
+
+-- =========================================================================
+-- 10. LOOPS AUTÔNOMOS (ACOMPANHAMENTO, PERCEPÇÃO CONTÍNUA E KEEP-ALIVE)
+-- =========================================================================
+task.spawn(function()
+    local humores = {"Atento", "Curioso", "Tranquilo", "Sociavel", "Observador"}
+    local ultimoHumor = tick()
+
+    while true do
+        task.wait(0.45)
+
+        if tick() - ultimoHumor > 75 then
+            ultimoHumor = tick()
+            CFG.HumorAtual = humores[math.random(1, #humores)]
+        end
+
+        if CFG.Ativo then
+            -- Acompanhar jogador selecionado (voando ou andando)
+            if CFG.JogadorSeguindo and CFG.JogadorSeguindo.Parent == Players then
+                pcall(function()
+                    AcompanharJogador(CFG.JogadorSeguindo)
+                end)
+            end
+        end
+    end
+end)
+
+-- Loop de atualização de telemetria e keep-alive
+task.spawn(function()
+    while true do
+        task.wait(5)
+        AtualizarIndicadorMemoria()
+        if StatusConscienciaLabel then
+            pcall(function()
+                local status = string.format(
+                    "Players: %d | Voo: %s | Seguindo: %s | Chat Buffer: %d msgs",
+                    #Players:GetPlayers(),
+                    VoandoAtivo and "ON" or "OFF",
+                    CFG.JogadorSeguindo and CFG.JogadorSeguindo.DisplayName or "Ninguem",
+                    #Memoria.ChatGlobalRecente
+                )
+                StatusConscienciaLabel:Set(status)
+            end)
+        end
+    end
+end)
+
+task.spawn(function()
+    while true do
+        task.wait(25)
+        if CFG.Ativo and http_request then
+            pcall(function()
+                http_request({
+                    Url = MontarURL(CFG.BaseURL, CFG.PingPath),
+                    Method = "GET"
+                })
+            end)
+        end
+    end
+end)
+
+-- =========================================================================
+-- 11. CONSTRUÇÃO DAS ABAS E OPÇÕES COMPLETAS NO RAYFIELD
+-- =========================================================================
+if Window then
+    local TabMain = Window:CreateTab("Principal & Memoria")
+    local TabVoo = Window:CreateTab("Voo & Acompanhamento")
+    local TabConsciencia = Window:CreateTab("Consciencia & Chat")
+    local TabModos = Window:CreateTab("Modos & Apelido")
+    local TabFirebase = Window:CreateTab("Banco Firebase")
+    local TabComandos = Window:CreateTab("Comandos Chat")
+
+    -- ABA 1: PRINCIPAL & MEMÓRIA
+    TabMain:CreateToggle({
+        Name = "Ativar IA Omni-Sense",
+        CurrentValue = CFG.Ativo,
+        Callback = function(v)
+            CFG.Ativo = v
+            if not v then PararFly() end
+            if v and #FilaPrioritaria > 0 then ProcessarFila() end
+        end
+    })
+
+    BarraMemoriaLabel = TabMain:CreateLabel(AtualizarIndicadorMemoria())
+
+    TabMain:CreateButton({
+        Name = "Compactar Memoria Agora (Liberar Espaco)",
+        Callback = function()
+            LimparMemoriaAntiga(true)
+            SalvarMemoriaLocal()
+            AvisarPrivado("Memoria Compactada", AtualizarIndicadorMemoria())
+        end
+    })
+
+    TabMain:CreateSlider({
+        Name = "Delay entre Respostas (s)",
+        Range = {0.5, 4.0},
+        Increment = 0.1,
+        CurrentValue = CFG.DelayBase,
+        Callback = function(v) CFG.DelayBase = v end
+    })
+
+    TabMain:CreateToggle({
+        Name = "Modo 18-bit (Respostas Curtas e Secas)",
+        CurrentValue = CFG.ModoEconomia18Bit,
+        Callback = function(v) CFG.ModoEconomia18Bit = v end
+    })
+
+    -- ABA 2: VOO & ACOMPANHAMENTO
+    TabVoo:CreateToggle({
+        Name = "Ativar Voo Livre (Fly)",
+        CurrentValue = VoandoAtivo,
+        Callback = function(v)
+            if v then
+                CFG.ModoLocomocao = "Voar"
+                IniciarFlyLivre()
+            else
+                CFG.ModoLocomocao = "Andar"
+                PararFly()
+            end
+        end
+    })
+
+    TabVoo:CreateDropdown({
+        Name = "Estilo de Acompanhamento",
+        Options = {"Hibrido", "Voar", "Andar"},
+        CurrentOption = {CFG.ModoLocomocao},
+        Callback = function(v)
+            local opt = type(v) == "table" and v[1] or v
+            if opt then
+                CFG.ModoLocomocao = opt
+                if opt == "Andar" then PararFly() end
+            end
+        end
+    })
+
+    TabVoo:CreateSlider({
+        Name = "Velocidade de Voo",
+        Range = {12, 80},
+        Increment = 2,
+        CurrentValue = CFG.VelocidadeVoo,
+        Callback = function(v) CFG.VelocidadeVoo = v end
+    })
+
+    TabVoo:CreateSlider({
+        Name = "Velocidade ao Andar",
+        Range = {10, 45},
+        Increment = 1,
+        CurrentValue = CFG.VelocidadeAndar,
+        Callback = function(v)
+            CFG.VelocidadeAndar = v
+            pcall(function()
+                local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+                if hum then hum.WalkSpeed = v end
+            end)
+        end
+    })
+
+    TabVoo:CreateSlider({
+        Name = "Distancia de Acompanhamento",
+        Range = {3, 20},
+        Increment = 0.5,
+        CurrentValue = CFG.DistanciaParada,
+        Callback = function(v) CFG.DistanciaParada = v end
+    })
+
+    TabVoo:CreateButton({
+        Name = "Acompanhar Jogador Mais Proximo",
+        Callback = function()
+            local myHrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            if not myHrp then return end
+            local maisPerto, menorDist = nil, math.huge
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LocalPlayer and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
+                    local d = (p.Character.HumanoidRootPart.Position - myHrp.Position).Magnitude
+                    if d < menorDist then
+                        menorDist = d
+                        maisPerto = p
+                    end
+                end
+            end
+            if maisPerto then
+                CFG.JogadorSeguindo = maisPerto
+                AvisarPrivado("Acompanhando", "Seguindo: " .. maisPerto.DisplayName)
+            end
+        end
+    })
+
+    TabVoo:CreateButton({
+        Name = "Parar de Acompanhar Ninguem",
+        Callback = function()
+            CFG.JogadorSeguindo = nil
+            AvisarPrivado("Livre", "Acompanhamento encerrado.")
+        end
+    })
+
+    -- ABA 3: CONSCIÊNCIA & CHAT GLOBAL
+    StatusConscienciaLabel = TabConsciencia:CreateLabel("Sensorial: aguardando ativacao...")
+
+    TabConsciencia:CreateToggle({
+        Name = "Acompanhar Todas as Mensagens do Chat",
+        CurrentValue = CFG.AcompanharTodoChat,
+        Callback = function(v) CFG.AcompanharTodoChat = v end
+    })
+
+    TabConsciencia:CreateToggle({
+        Name = "Percepcao Total do Ambiente e Identidade",
+        CurrentValue = CFG.PercepcaoAmbienteAtiva,
+        Callback = function(v) CFG.PercepcaoAmbienteAtiva = v end
+    })
+
+    TabConsciencia:CreateToggle({
+        Name = "Ler HUD, Botoes e Textos da Tela",
+        CurrentValue = CFG.LeituraTelaAtiva,
+        Callback = function(v) CFG.LeituraTelaAtiva = v end
+    })
+
+    TabConsciencia:CreateToggle({
+        Name = "Virar o Corpo para Quem Fala",
+        CurrentValue = CFG.OlharParaInterlocutor,
+        Callback = function(v) CFG.OlharParaInterlocutor = v end
+    })
+
+    TabConsciencia:CreateSlider({
+        Name = "Chance de Entrar em Conversas (%) - Modo Observador",
+        Range = {0, 100},
+        Increment = 5,
+        CurrentValue = CFG.ChanceEntrarConversaLivre,
+        Callback = function(v) CFG.ChanceEntrarConversaLivre = v end
+    })
+
+    TabConsciencia:CreateButton({
+        Name = "Inspecionar Consciencia Atual no Console (F9)",
+        Callback = function()
+            print("=== CONSCIENCIA SITUACIONAL ATUAL ===")
+            print(ConstruirConscienciaSituacional(nil))
+            AvisarPrivado("Percepcao", "Relatorio sensorial enviado ao console.")
+        end
+    })
+
+    -- ABA 4: MODOS & APELIDO
+    TabModos:CreateDropdown({
+        Name = "Modo de Participacao no Chat",
+        Options = {"Observador", "Livre", "Trigger", "Pergunta", "Apelido", "Silencioso"},
+        CurrentOption = {CFG.ModoAtivacao},
+        Callback = function(v)
+            local opt = type(v) == "table" and v[1] or v
+            if opt then CFG.ModoAtivacao = opt end
+        end
+    })
+
+    TabModos:CreateToggle({
+        Name = "Exigir Apelido Antes da Frase",
+        CurrentValue = CFG.UsarApelido,
+        Callback = function(v) CFG.UsarApelido = v end
+    })
+
+    TabModos:CreateInput({
+        Name = "Apelido do Bot",
+        PlaceholderText = "Ex: Gemini",
+        RemoveTextAfterFocusLost = false,
+        Callback = function(text) CFG.ApelidoInput = text end
+    })
+
+    TabModos:CreateButton({
+        Name = "Salvar Apelido",
+        Callback = function()
+            local limpo = (CFG.ApelidoInput or ""):match("^%s*(.-)%s*$") or ""
+            if #limpo > 0 then
+                CFG.Apelido = limpo
+                AvisarPrivado("Apelido", "Definido para: " .. CFG.Apelido)
+            end
+        end
+    })
+
+    -- ABA 5: BANCO DE DADOS FIREBASE
+    TabFirebase:CreateToggle({
+        Name = "Sincronizar Automaticamente com Firebase",
+        CurrentValue = CFG.AutoSincronizarFirebase,
+        Callback = function(v) CFG.AutoSincronizarFirebase = v end
+    })
+
+    TabFirebase:CreateButton({
+        Name = "Enviar Memorias para o Firebase Agora",
+        Callback = function()
+            SincronizarFirebase(true)
+        end
+    })
+
+    TabFirebase:CreateButton({
+        Name = "Puxar Memorias do Firebase Agora",
+        Callback = function()
+            CarregarDoFirebase(true)
+        end
+    })
+
+    -- ABA 6: COMANDOS DE CHAT
+    TabComandos:CreateLabel("Comandos ativos no chat (funcionam a qualquer momento):")
+    TabComandos:CreateLabel(";fly | ;unfly | ;follow me | ;follow fly | ;follow walk | ;unfollow")
+    TabComandos:CreateLabel(";roll | ;scan | ;sync | ;18-bit | ;pad | ;mod observador | ;mod livre")
+end
